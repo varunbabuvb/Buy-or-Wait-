@@ -436,15 +436,35 @@ class LLMClient:
             {"role": "user", "content": prompt},
         ]
 
-        for _ in range(max_tool_turns + 1):
-            resp = self._retry(
-                lambda: client.chat.completions.create(
-                    model=self.model,
-                    messages=messages,
-                    tools=tools,
-                    temperature=0.0,
+        for turn in range(max_tool_turns + 1):
+            try:
+                resp = self._retry(
+                    lambda: client.chat.completions.create(
+                        model=self.model,
+                        messages=messages,
+                        tools=tools,
+                        temperature=0.0,
+                    )
                 )
-            )
+            except Exception as exc:
+                err_lower = str(exc).lower()
+                if "failed to parse tool call arguments" in err_lower or "tool_use_failed" in err_lower:
+                    print(
+                        f"[Warn] {self.provider}:{self.model} produced malformed tool-call JSON; nudging...",
+                        flush=True,
+                    )
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "Your previous tool call failed JSON argument parsing. "
+                                "Keep `code` short (use inspect_request() or 1-3 simple lines with single quotes, no complex escaping) "
+                                "or return ONLY the final JSON decision."
+                            ),
+                        }
+                    )
+                    continue
+                raise
             u = getattr(resp, "usage", None)
             self.usage.record(
                 self.provider,
@@ -491,14 +511,26 @@ class LLMClient:
                 )
             )
         except Exception:
-            # Some providers reject tools+tool_choice="none" with response_format; retry with a clean summary prompt
+            # Summarize observed tool outputs and use a tool-free system prompt so the model cannot try to call tools
+            tool_outputs = [
+                m["content"] for m in messages if m.get("role") == "tool" and m.get("content")
+            ][-3:]
+            observed = "\n\n".join(tool_outputs)
             clean_messages = [
-                {"role": "system", "content": system_instruction},
+                {
+                    "role": "system",
+                    "content": (
+                        "You are a financial decision JSON formatter. "
+                        "You have NO tools available. Do NOT attempt to call any function or tool. "
+                        "Return ONLY a single valid JSON object matching the requested schema."
+                    ),
+                },
                 {
                     "role": "user",
                     "content": (
                         f"{prompt}\n\n"
-                        "Based on your analysis, return ONLY the final JSON decision object."
+                        f"Observed Python tool outputs:\n{observed}\n\n"
+                        "Return ONLY the final JSON decision object."
                     ),
                 },
             ]

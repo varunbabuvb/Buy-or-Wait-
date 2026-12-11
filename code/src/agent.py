@@ -19,7 +19,7 @@ You have access to `run_python(code)` where `DATA` is preloaded with:
 
 MANDATORY WORKFLOW:
 1. ALWAYS call `run_python` to reconstruct the 90-day cashflow starting from `request_date` (day 0 to day 90) and verify every number. Do NOT do multi-day cashflow arithmetic in your head.
-   - TIP: Keep `run_python` scripts concise! Use the preloaded helpers `inspect_request()`, `parse_date(s)`, `add_days(s, n)`, and `convert_fx(amt, from_c, to_c, date_str)` so you don't write huge multi-line scripts inside JSON strings.
+   - TIP: Keep `run_python` scripts concise! Call `inspect_request()` and `simulate_90_days(payment_plan=..., stop_events=..., reduce_events=...)` first — `simulate_90_days()` already projects recurring expenses/income, applies `extracted_facts`, reserves pending debits, converts FX, and returns `amount_safe_to_pay_today`, `earliest_date_for_full_payment`, `min_balance`, and `is_safe`! Then use `build_projected_cashflows()` if you need to inspect individual projected items or test candidate installment schedules and spending changes.
 2. Financial rules:
    - Start from `current_available_balance`.
    - Apply `extracted_facts` using conflict resolution: explicit cancellation/settlement/amendment > newer same-source > settled > safer interpretation.
