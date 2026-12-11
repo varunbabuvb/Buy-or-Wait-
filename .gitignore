@@ -1,0 +1,8 @@
+.venv/
+.env
+log.txt
+__pycache__/
+*.py[cod]
+.pytest_cache/
+cache/
+code.zip
