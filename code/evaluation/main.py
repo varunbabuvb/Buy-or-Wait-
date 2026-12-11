@@ -178,6 +178,7 @@ def compare_models(
             agent_model=model_spec,
             use_samples=True,
             limit=limit,
+            resume=True,
             delay=delay,
             usage_report_path=None,
         )
@@ -224,7 +225,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--vlm-model",
-        default="gemini:gemini-2.5-flash",
+        default="gemini:gemini-3.5-flash-lite",
         help="Stage 1 VLM model for image/message extraction",
     )
     parser.add_argument(

@@ -83,6 +83,10 @@ def _is_transient_error(exc: Exception) -> bool:
             "too many requests",
             "temporarily",
             "timed out",
+            "10054",
+            "forcibly closed",
+            "connection reset",
+            "readerror",
         )
     )
 

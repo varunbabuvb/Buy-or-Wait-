@@ -54,6 +54,22 @@ def test_agent_decision_rejects_duplicate_spending_change():
         )
 
 
+def test_agent_decision_normalizes_none_phrases():
+    d = AgentDecision(
+        request_id="request_05",
+        amount_safe_to_pay=0,
+        affordability_status="not_affordable",
+        recommended_payment_method="not_recommended",
+        payment_plan="No payment plan needed.",
+        earliest_date_for_full_payment="none",
+        spending_changes_needed="No spending changes needed.",
+        decision_explanation="Not affordable.",
+    )
+    assert d.payment_plan == "none"
+    assert d.earliest_date_for_full_payment == ""
+    assert d.spending_changes_needed == "none"
+
+
 def test_loader_counts_and_context():
     loader = DatasetLoader(DATASET_DIR)
     assert len(loader.list_requests(use_samples=False)) == 250

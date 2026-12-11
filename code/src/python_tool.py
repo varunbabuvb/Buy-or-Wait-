@@ -199,10 +199,13 @@ def build_projected_cashflows(stop_events=None, reduce_events=None):
             cashflows.append((s_date, signed, f"{eid}:{ev['category']}({status})"))
             explicit_cats.add((ev.get("category", ""), direction))
 
-    # Project recurring settled patterns (salary, rent, utilities, groceries, subscriptions, etc.)
+    # Project recurring settled debit patterns (rent, utilities, groceries, subscriptions, etc.)
+    # Never auto-project historical settled income/credits — confirmed future income appears as scheduled/confirmed events or in messages/images.
     by_cat = collections.defaultdict(list)
     for ev in events:
         if str(ev.get("status", "")).lower() != "settled":
+            continue
+        if str(ev.get("direction", "")).lower() == "credit":
             continue
         if ev["event_id"] in stop_set:
             continue

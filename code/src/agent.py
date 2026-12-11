@@ -41,16 +41,16 @@ MANDATORY WORKFLOW:
    - `not_recommended` is fallback when no safe eligible plan exists.
    - Rank safe eligible plans by: (1) complete by `desired_completion_date`, (2) no spending changes, (3) min total paid, (4) earlier start, (5) fewer payments, (6) lowest `payment_option_id`.
 
-OUTPUT FORMAT:
+OUTPUT FORMAT (STRICT — DO NOT USE PROSE IN STRUCTURED FIELDS):
 After verifying with `run_python`, respond with ONLY a valid JSON object matching:
 {
   "request_id": "...",
   "amount_safe_to_pay": 0.0,
   "affordability_status": "affordable_now | affordable_with_plan | affordable_later | not_affordable",
   "recommended_payment_method": "full_payment | partial_payment | installments | wait | not_recommended",
-  "payment_plan": "YYYY-MM-DD:amount|... or none",
-  "earliest_date_for_full_payment": "YYYY-MM-DD or \"\"",
-  "spending_changes_needed": "none or stop:event_X|reduce_to:event_Y:100",
+  "payment_plan": "YYYY-MM-DD:amount|YYYY-MM-DD:amount OR exact literal 'none'",
+  "earliest_date_for_full_payment": "YYYY-MM-DD OR exact empty string ''",
+  "spending_changes_needed": "exact literal 'none' OR stop:event_X|reduce_to:event_Y:100",
   "decision_explanation": "Short grounded explanation with exact currency/amounts."
 }
 """

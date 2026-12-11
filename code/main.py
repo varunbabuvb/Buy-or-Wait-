@@ -142,7 +142,7 @@ def main() -> None:
     parser.add_argument("--request-id", default=None, help="Run a single request_id")
     parser.add_argument(
         "--vlm-model",
-        default="gemini:gemini-2.5-flash",
+        default="gemini:gemini-3.5-flash-lite",
         help="Stage 1 VLM model",
     )
     parser.add_argument(

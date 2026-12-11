@@ -83,6 +83,28 @@ class ExtractedEvidenceBundle(BaseModel):
     facts: list[ExtractedFact] = Field(default_factory=list)
 
 
+_NONE_PHRASES = {
+    "",
+    "none",
+    "n/a",
+    "na",
+    "null",
+    "nil",
+    "no payment plan",
+    "no payment plan needed",
+    "no payment needed",
+    "no spending changes",
+    "no spending changes needed",
+    "no changes needed",
+    "no changes",
+    "not applicable",
+}
+
+
+def _is_none_phrase(v: str) -> bool:
+    return v.strip().rstrip(".").lower() in _NONE_PHRASES
+
+
 class AgentDecision(BaseModel):
     """Validated prediction row matching output.csv schema."""
 
@@ -99,7 +121,7 @@ class AgentDecision(BaseModel):
     @classmethod
     def _check_earliest_date(cls, v: str) -> str:
         v = (v or "").strip()
-        if v == "":
+        if _is_none_phrase(v):
             return ""
         _parse_iso_date(v, "earliest_date_for_full_payment")
         return v
@@ -108,7 +130,7 @@ class AgentDecision(BaseModel):
     @classmethod
     def _check_payment_plan(cls, v: str) -> str:
         v = (v or "").strip()
-        if v == "none":
+        if _is_none_phrase(v):
             return "none"
         parts = v.split("|")
         prev_date: Optional[date] = None
@@ -132,7 +154,7 @@ class AgentDecision(BaseModel):
     @classmethod
     def _check_spending_changes(cls, v: str) -> str:
         v = (v or "none").strip()
-        if v == "" or v == "none":
+        if _is_none_phrase(v):
             return "none"
         items = v.split("|")
         if len(items) > 3:
