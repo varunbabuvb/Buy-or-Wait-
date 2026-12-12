@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import pandas as pd
@@ -63,6 +65,7 @@ def run_pipeline(
     request_id: str | None = None,
     resume: bool = False,
     delay: float = 0.5,
+    workers: int = 1,
     usage_report_path: Path | None = None,
 ) -> pd.DataFrame:
     loader = DatasetLoader(dataset_dir)
@@ -87,15 +90,26 @@ def run_pipeline(
     extractor = EvidenceExtractor(vlm_client, cache_dir=dataset_dir.parent / "cache" / "evidence")
     agent = FinancialDecisionAgent(agent_client)
 
-    results: list[dict] = []
+    results_by_id: dict[str, dict] = {}
+    lock = threading.Lock()
     total = len(requests)
+    pending: list[tuple[int, dict]] = []
     for idx, req in enumerate(requests, start=1):
         rid = req["request_id"]
         if resume and rid in existing_rows:
             print(f"[{idx}/{total}] {rid} -> resumed from existing output")
-            results.append(existing_rows[rid])
-            continue
+            results_by_id[rid] = existing_rows[rid]
+        else:
+            pending.append((idx, req))
 
+    def _persist() -> None:
+        ordered = [results_by_id[r["request_id"]] for r in requests if r["request_id"] in results_by_id]
+        out_df = pd.DataFrame(ordered, columns=OUTPUT_COLUMNS)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        out_df.to_csv(output_path, index=False)
+
+    def _process_one(idx: int, req: dict) -> dict:
+        rid = req["request_id"]
         print(f"[{idx}/{total}] Processing {rid} ...", flush=True)
         t0 = time.perf_counter()
         ctx = loader.get_request_context(rid, use_samples=use_samples)
@@ -113,22 +127,29 @@ def run_pipeline(
             flush=True,
         )
         row = decision.to_csv_row()
-        results.append(row)
-
-        # Persist incrementally so progress is never lost on transient errors
-        out_df = pd.DataFrame(results, columns=OUTPUT_COLUMNS)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        out_df.to_csv(output_path, index=False)
-
-        if delay > 0 and idx < total:
+        with lock:
+            results_by_id[rid] = row
+            _persist()
+        if delay > 0 and workers == 1 and idx < total:
             time.sleep(delay)
+        return row
 
-    final_df = pd.DataFrame(results, columns=OUTPUT_COLUMNS)
+    if workers <= 1 or len(pending) <= 1:
+        for idx, req in pending:
+            _process_one(idx, req)
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futs = [ex.submit(_process_one, idx, req) for idx, req in pending]
+            for f in as_completed(futs):
+                f.result()
+
+    ordered_results = [results_by_id[r["request_id"]] for r in requests if r["request_id"] in results_by_id]
+    final_df = pd.DataFrame(ordered_results, columns=OUTPUT_COLUMNS)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     final_df.to_csv(output_path, index=False)
 
     if usage_report_path is not None:
-        write_usage_report(tracker, len(results), usage_report_path)
+        write_usage_report(tracker, len(ordered_results), usage_report_path)
 
     return final_df
 
@@ -152,6 +173,7 @@ def main() -> None:
     )
     parser.add_argument("--resume", action="store_true", help="Skip requests already in output CSV")
     parser.add_argument("--delay", type=float, default=0.5, help="Seconds to pause between requests")
+    parser.add_argument("--workers", type=int, default=1, help="Concurrent worker threads (e.g. 2 or 3)")
     parser.add_argument(
         "--usage-report",
         default="code/evaluation/usage_report.md",
@@ -169,6 +191,7 @@ def main() -> None:
         request_id=args.request_id,
         resume=args.resume,
         delay=args.delay,
+        workers=args.workers,
         usage_report_path=Path(args.usage_report) if args.usage_report else None,
     )
     print(f"Done. Wrote {len(df)} rows to {args.output}")

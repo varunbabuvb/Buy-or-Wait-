@@ -136,6 +136,19 @@ def _event_amount_home(ev, home_curr):
         amt = convert_fx(amt, ev_curr, home_curr, s_date)
     return amt
 
+def _add_months(d, months=1):
+    m = d.month - 1 + months
+    y = d.year + m // 12
+    m = m % 12 + 1
+    # Clamp day to last valid day of target month
+    if m in (1, 3, 5, 7, 8, 10, 12):
+        max_d = 31
+    elif m in (4, 6, 9, 11):
+        max_d = 30
+    else:
+        max_d = 29 if (y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)) else 28
+    return datetime.date(y, m, min(d.day, max_d))
+
 def build_projected_cashflows(stop_events=None, reduce_events=None):
     """Build conservative 90-day cashflow items from settled history, pending/scheduled events, and extracted_facts."""
     req = DATA["request"]
@@ -199,14 +212,25 @@ def build_projected_cashflows(stop_events=None, reduce_events=None):
             cashflows.append((s_date, signed, f"{eid}:{ev['category']}({status})"))
             explicit_cats.add((ev.get("category", ""), direction))
 
-    # Project recurring settled debit patterns (rent, utilities, groceries, subscriptions, etc.)
-    # Never auto-project historical settled income/credits — confirmed future income appears as scheduled/confirmed events or in messages/images.
+    # Project recurring settled debits AND regular recurring salary credits (unless terminated/ended).
+    # Non-salary credits (bonuses, refunds, commissions, etc.) are never projected.
+    salary_terminated = False
+    for f in facts:
+        s_txt = (f.get("summary") or "").lower()
+        if any(kw in s_txt for kw in ("contract has ended", "contract ended", "final payroll", "no renewal", "employment ended", "laid off", "job ended", "no further salary")):
+            salary_terminated = True
+
     by_cat = collections.defaultdict(list)
     for ev in events:
         if str(ev.get("status", "")).lower() != "settled":
             continue
-        if str(ev.get("direction", "")).lower() == "credit":
-            continue
+        direction = str(ev.get("direction", "")).lower()
+        cat = str(ev.get("category", "")).lower()
+        if direction == "credit":
+            if cat != "salary":
+                continue
+            if salary_terminated:
+                continue
         if ev["event_id"] in stop_set:
             continue
         amt = _event_amount_home(ev, home_curr)
@@ -214,9 +238,24 @@ def build_projected_cashflows(stop_events=None, reduce_events=None):
             continue
         s_date = parse_date(ev.get("settlement_date") or ev.get("event_date"))
         if s_date <= req_date:
-            by_cat[(ev.get("category", ""), str(ev.get("direction", "")).lower(), ev.get("description", ""))].append((s_date, amt, ev["event_id"], ev.get("flexibility", "fixed")))
+            by_cat[(ev.get("category", ""), direction, ev.get("description", ""))].append((s_date, amt, ev["event_id"], ev.get("flexibility", "fixed")))
+
+    # Check if latest settled salary event indicates termination (e.g. "Final employer payroll")
+    settled_salaries = [
+        ev for ev in events
+        if str(ev.get("status", "")).lower() == "settled"
+        and str(ev.get("category", "")).lower() == "salary"
+        and str(ev.get("direction", "")).lower() == "credit"
+    ]
+    if settled_salaries:
+        settled_salaries.sort(key=lambda e: e.get("settlement_date") or e.get("event_date"))
+        last_sal_desc = str(settled_salaries[-1].get("description", "")).lower()
+        if any(kw in last_sal_desc for kw in ("final", "severance", "last payroll", "termination")):
+            salary_terminated = True
 
     for (cat, direction, desc), items in by_cat.items():
+        if direction == "credit" and salary_terminated:
+            continue
         if len(items) < 2:
             continue
         items.sort(key=lambda x: x[0])
@@ -226,30 +265,34 @@ def build_projected_cashflows(stop_events=None, reduce_events=None):
         med_gap = statistics.median(gaps)
         if not (5 <= med_gap <= 35):
             continue
+        is_monthly = med_gap > 20
         step_days = 7 if med_gap <= 10 else (14 if med_gap <= 20 else 30)
         last_date, last_amt, last_eid, flex = items[-1]
         if last_eid in stop_set:
             continue
-        # Use conservative amount for variable debits (average of recent 3, or last_amt)
+        # Use rolling mean of recent 3 settled occurrences for variable debits (robust to single outliers), latest for credits
         recent_amts = [x[1] for x in items[-3:]]
-        proj_amt = sum(recent_amts) / len(recent_amts) if direction == "debit" else last_amt
+        proj_amt = (sum(recent_amts) / len(recent_amts)) if direction == "debit" else last_amt
         if last_eid in reduce_map:
             proj_amt = float(reduce_map[last_eid])
 
-        # Skip if an explicit scheduled/pending event already covers this exact category+direction near next_date
-        nxt = last_date + datetime.timedelta(days=step_days)
-        while nxt <= req_date:
-            nxt += datetime.timedelta(days=step_days)
-        while nxt <= horizon_end:
-            # Avoid double counting with explicit scheduled/pending same category within 3 days
+        # Advance using exact calendar months for monthly items so the 15th stays on the 15th
+        k = 1
+        while True:
+            nxt = _add_months(last_date, k) if is_monthly else (last_date + datetime.timedelta(days=step_days * k))
+            k += 1
+            if nxt < req_date:
+                continue
+            if nxt > horizon_end:
+                break
+            # Avoid double counting with explicit scheduled/pending same category within 5 days
             duplicate = any(
-                abs((d - nxt).days) <= 3 and f":{cat}(" in lbl
+                abs((d - nxt).days) <= 5 and f":{cat}(" in lbl
                 for d, _, lbl in cashflows
             )
             if not duplicate:
                 signed = proj_amt if direction == "credit" else -proj_amt
                 cashflows.append((nxt, signed, f"proj:{cat}({last_eid})"))
-            nxt += datetime.timedelta(days=step_days)
 
     cashflows.sort(key=lambda x: x[0])
     return cashflows
@@ -324,6 +367,98 @@ def simulate_90_days(payment_plan=None, stop_events=None, reduce_events=None):
         "cashflows_count": len(cashflows),
     }
 
+def evaluate_all_options():
+    """Pre-simulate baseline, full payment, partial payment, installment options, and eligible single flexible spending changes."""
+    info = inspect_request()
+    req_date = info["request_date"]
+    req_amt = info["requested_amount"]
+    desired = info["desired_completion_date"]
+    accepted = {m.strip() for m in str(info["payment_methods_accepted"]).split("|") if m.strip()}
+    max_months_raw = str(info.get("max_installment_months", "")).strip()
+    max_months = int(float(max_months_raw)) if max_months_raw else None
+
+    baseline = simulate_90_days()
+    safe_today = baseline["amount_safe_to_pay_today"]
+    earliest_full = baseline["earliest_date_for_full_payment"]
+
+    results = {
+        "baseline": baseline,
+        "full_payment_eligible": ("full_payment" in accepted),
+        "full_payment_today_safe": (safe_today >= req_amt),
+        "wait_eligible_by_deadline": bool("full_payment" in accepted and earliest_full and earliest_full <= desired),
+        "partial_payment": None,
+        "installment_options": [],
+        "single_spending_changes_making_full_safe": [],
+    }
+
+    if info["allows_partial_payment"] and "partial_payment" in accepted and 0 < safe_today < req_amt and earliest_full and earliest_full <= desired:
+        rem = round(req_amt - safe_today, 2)
+        plan = [(req_date, safe_today), (earliest_full, rem)]
+        sim = simulate_90_days(payment_plan=plan)
+        results["partial_payment"] = {
+            "plan": f"{req_date}:{safe_today}|{earliest_full}:{rem}",
+            "is_safe": sim["is_safe"],
+            "min_balance": sim["min_balance"],
+            "total_paid": round(safe_today + rem, 2),
+        }
+
+    if "installments" in accepted:
+        for opt in info["payment_options"]:
+            if opt.get("payment_method") != "installments":
+                continue
+            n_pay = int(float(opt["number_of_payments"]))
+            if max_months is not None and n_pay > max_months:
+                continue
+            first_d = opt["first_payment_date"]
+            freq = int(float(opt["payment_frequency_days"] or 30))
+            amt = float(opt["payment_amount"])
+            plan = [(add_days(first_d, i * freq), amt) for i in range(n_pay)]
+            last_d = plan[-1][0]
+            sim = simulate_90_days(payment_plan=plan)
+            results["installment_options"].append({
+                "payment_option_id": opt["payment_option_id"],
+                "number_of_payments": n_pay,
+                "total_payable_amount": float(opt["total_payable_amount"]),
+                "completes_by_deadline": last_d <= desired,
+                "last_payment_date": last_d,
+                "plan": "|".join(f"{d}:{round(a, 2)}" for d, a in plan),
+                "is_safe": sim["is_safe"],
+                "min_balance": sim["min_balance"],
+            })
+
+    # Quick check of single stop / reduce_to flexible changes if full payment today is accepted and not yet safe
+    if "full_payment" in accepted and safe_today < req_amt:
+        stop_cats = {c.strip() for c in str(info.get("categories_willing_to_stop", "")).split("|") if c.strip()}
+        red_cats = {c.strip() for c in str(info.get("categories_willing_to_reduce", "")).split("|") if c.strip()}
+        protect_cats = {c.strip() for c in str(info.get("categories_to_protect", "")).split("|") if c.strip()}
+        seen_cats = set()
+        for fe in reversed(info["flexible_events"]):
+            cat = fe["category"]
+            if cat in protect_cats or cat in seen_cats:
+                continue
+            flex = fe["flexibility"]
+            eid = fe["event_id"]
+            if cat in stop_cats and flex in ("stoppable", "reducible_or_stoppable", "flexible"):
+                sim = simulate_90_days(payment_plan=[(req_date, req_amt)], stop_events=[eid])
+                if sim["is_safe"]:
+                    results["single_spending_changes_making_full_safe"].append({
+                        "change": f"stop:{eid}",
+                        "category": cat,
+                        "min_balance": sim["min_balance"],
+                    })
+                    seen_cats.add(cat)
+            elif cat in red_cats and flex in ("reducible", "reducible_or_stoppable", "flexible") and fe.get("minimum_allowed_amount"):
+                min_amt = float(fe["minimum_allowed_amount"])
+                sim = simulate_90_days(payment_plan=[(req_date, req_amt)], reduce_events={eid: min_amt})
+                if sim["is_safe"]:
+                    results["single_spending_changes_making_full_safe"].append({
+                        "change": f"reduce_to:{eid}:{min_amt}",
+                        "category": cat,
+                        "min_balance": sim["min_balance"],
+                    })
+                    seen_cats.add(cat)
+    return results
+
 env = {
     "DATA": DATA,
     "json": json,
@@ -340,6 +475,7 @@ env = {
     "inspect_request": inspect_request,
     "build_projected_cashflows": build_projected_cashflows,
     "simulate_90_days": simulate_90_days,
+    "evaluate_all_options": evaluate_all_options,
 }
 exec(compile(USER_CODE, "<agent_python>", "exec"), env, env)
 '''

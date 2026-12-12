@@ -192,12 +192,20 @@ class LLMClient:
             if path.exists():
                 contents.append(Image.open(path))
 
-        config = types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            response_mime_type="application/json",
-            response_schema=schema_cls,
-            temperature=0.0,
-        )
+        # Try disabling thinking tokens on fast structured extraction / repair calls if supported
+        cfg_kwargs: dict[str, Any] = {
+            "system_instruction": system_instruction,
+            "response_mime_type": "application/json",
+            "response_schema": schema_cls,
+            "temperature": 0.0,
+        }
+        try:
+            config = types.GenerateContentConfig(
+                **cfg_kwargs,
+                thinking_config=types.ThinkingConfig(thinking_budget=0),
+            )
+        except Exception:
+            config = types.GenerateContentConfig(**cfg_kwargs)
 
         def _call():
             return client.models.generate_content(
@@ -206,7 +214,14 @@ class LLMClient:
                 config=config,
             )
 
-        resp = self._retry(_call)
+        try:
+            resp = self._retry(_call)
+        except Exception as exc:
+            if "thinking" in str(exc).lower():
+                config = types.GenerateContentConfig(**cfg_kwargs)
+                resp = self._retry(_call)
+            else:
+                raise
         meta = getattr(resp, "usage_metadata", None)
         if meta is not None:
             self.usage.record(
@@ -452,7 +467,15 @@ class LLMClient:
                 )
             except Exception as exc:
                 err_lower = str(exc).lower()
-                if "failed to parse tool call arguments" in err_lower or "tool_use_failed" in err_lower:
+                if any(
+                    tok in err_lower
+                    for tok in (
+                        "failed to parse tool call arguments",
+                        "tool_use_failed",
+                        "tool call validation failed",
+                        "not in request.tools",
+                    )
+                ):
                     print(
                         f"[Warn] {self.provider}:{self.model} produced malformed tool-call JSON; nudging...",
                         flush=True,

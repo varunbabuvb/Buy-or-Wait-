@@ -2,10 +2,10 @@
 
 - **Requests Processed:** 1
 - **Total Model Calls:** 8
-- **Total Input Tokens:** 15,525
-- **Total Output Tokens:** 1,226
-- **Total Tokens:** 16,751
-- **Average Tokens / Request:** 16,751.0
+- **Total Input Tokens:** 26,299
+- **Total Output Tokens:** 1,052
+- **Total Tokens:** 27,351
+- **Average Tokens / Request:** 27,351.0
 - **Estimated Total Cost:** $0.00 (Free-tier API)
 - **Estimated Cost / Request:** $0.00
 
@@ -13,4 +13,4 @@
 
 | Provider | Model | Calls | Input Tokens | Output Tokens | Total Tokens | Est. Cost |
 |---|---|---:|---:|---:|---:|---:|
-| groq | openai/gpt-oss-120b | 8 | 15,525 | 1,226 | 16,751 | $0.00 |
+| groq | openai/gpt-oss-120b | 8 | 26,299 | 1,052 | 27,351 | $0.00 |
